@@ -191,6 +191,17 @@ export default function UploadPage() {
           error_rows: sympResult.rowErrors,
         }).eq('id', report.id)
 
+        // Save currency records for Symphonic (same as standard RUPE path)
+        if (sympResult.currencyGroups && sympResult.currencyGroups.length > 0) {
+          void saveCurrencyRecords(
+            report.id,
+            user.id,
+            'Symphonic',
+            'revenue',
+            sympResult.currencyGroups,
+          ).catch(console.error)
+        }
+
         await db.from('activity_logs').insert({
           user_id: user.id, action: 'report_uploaded',
           details: {
@@ -233,7 +244,7 @@ export default function UploadPage() {
           auditStatus:      'valid',
           processingTimeMs: 0,
           paymentColumnUsed: 'revenue',
-          currencyGroups:   [],
+          currencyGroups:   sympResult.currencyGroups ?? [],
         }
         setStats(minimalStats)
         setReportId(report.id)
