@@ -140,6 +140,9 @@ export default function UploadPage() {
         setStatus('processing'); setProgress('Procesando reporte Symphonic...')
 
         const sympResult = await parseSymphonicFile(pendingFile)
+        console.log('[Symphonic DEBUG] log:', sympResult?.log)
+        console.log('[Symphonic DEBUG] rows sample:', sympResult?.rows?.slice(0, 3))
+        console.log('[Symphonic DEBUG] totalRevenue:', sympResult?.totalRevenue, 'totalQuantity:', sympResult?.totalQuantity)
         if (!sympResult || sympResult.rows.length === 0) {
           throw new Error('El archivo Symphonic no contiene datos válidos.')
         }

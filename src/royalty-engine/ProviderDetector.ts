@@ -37,7 +37,7 @@ const PROVIDERS: Array<{ name: ProviderName; signals: string[] }> = [
   { name: 'ONErpm',         signals: ['onerpm'] },
   { name: 'Too Lost',       signals: ['toolost'] },
   { name: 'Amuse',          signals: ['amuse'] },
-  { name: 'RouteNote',      signals: ['routenote'] },
+  { name: 'RouteNote',      signals: ['routenote', 'activityperiod', 'royaltyus', 'catalogue'] },
   { name: 'UnitedMasters',  signals: ['unitedmasters'] },
   // --- The Orchard ---
   // Filename match ('orchard') takes priority; header-based detection is a

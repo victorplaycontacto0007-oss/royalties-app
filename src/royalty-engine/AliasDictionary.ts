@@ -45,6 +45,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     // Believe / FUGA
     'royaltyamountusd', 'royaltyamount', 'totalroyalty', 'netroyalty',
     'royaltyusd', 'royalty',
+    // RouteNote / generic "$US" suffix
+    'royaltyus', 'royaltyusd',
     // YouTube Content ID
     'partnerrevenue',
     // Spotify Direct
@@ -125,6 +127,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'channel',
     // YouTube Content ID
     'contenttype',
+    // RouteNote uses "Digital Service Provider"
+    'digitalserviceprovider',
     'store', 'platform', 'dsp', 'service',
     'distributor', 'provider', 'source', 'vendor',
   ],
@@ -143,9 +147,13 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'units',
     // YouTube Content ID
     'partnerstreams',
+    // RouteNote uses "count"
+    'count',
     'quantity', 'streams', 'plays',
   ],
   sale_period: [
+    // RouteNote: activity period (must come before reportingperiod to avoid picking AUG-26 short codes)
+    'activityperiod',
     'reportingdate', 'reportingmonth', 'reportmonth',
     'salemonth', 'salesperiod', 'saleperiod', 'sale_period',
     'reportingperiod', 'incomeperiod', 'billingperiod',
