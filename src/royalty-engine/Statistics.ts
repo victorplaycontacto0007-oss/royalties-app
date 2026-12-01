@@ -46,7 +46,11 @@ type AggMap = Record<string, { net: number; streams: number }>
 function agg(rows: ParsedRow[], key: keyof ParsedRow): AggMap {
   const map: AggMap = {}
   for (const r of rows) {
-    const k = String(r[key] || 'Unknown')
+    let k = String(r[key] || 'Unknown')
+    // For artist field, group by primary artist only
+    if (key === 'artist') {
+      k = k.split(/\s*[,|]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+&\s+|\s+x\s+|\s+y\s+/i)[0].trim() || k
+    }
     if (!map[k]) map[k] = { net: 0, streams: 0 }
     map[k].net     += r.net_total
     map[k].streams += r.quantity
@@ -104,7 +108,10 @@ export function computeStats(
     provider,
     uniqueSongs:     new Set(rows.map(r => r.track)).size,
     uniqueAlbums:    new Set(rows.map(r => r.album)).size,
-    uniqueArtists:   new Set(rows.map(r => r.artist)).size,
+    uniqueArtists:   new Set(rows.map(r => {
+      const a = r.artist
+      return a.split(/\s*[,|]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+&\s+|\s+x\s+|\s+y\s+/i)[0].trim() || a
+    })).size,
     uniqueCountries: new Set(rows.map(r => r.country)).size,
     uniquePlatforms: new Set(rows.map(r => r.platform)).size,
     uniqueISRC:      new Set(rows.filter(r => r.isrc).map(r => r.isrc)).size,

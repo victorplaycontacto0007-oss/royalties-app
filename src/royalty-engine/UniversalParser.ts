@@ -121,6 +121,25 @@ function detectEncodingFromBOM(bytes: Uint8Array): string {
 
 // ─── Row Extraction Helper ────────────────────────────────────────────────────
 
+/**
+ * Extracts the primary (first-listed) artist from a multi-artist string.
+ * Handles separators: comma, "feat.", "ft.", " & ", " x ", " y ", "|"
+ * Examples:
+ *   "Yasir, Johan Restrepo"      → "Yasir"
+ *   "Yasir feat. Black Mina"     → "Yasir"
+ *   "Yasir ft. Black Mina"       → "Yasir"
+ *   "Yasir & Black Mina"         → "Yasir"
+ *   "Yasir|kelly cc"             → "Yasir"
+ *   "Yasir"                      → "Yasir"  (unchanged)
+ */
+function extractPrimaryArtist(raw: string): string {
+  if (!raw) return ''
+  const primary = raw
+    .split(/\s*[,|]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+&\s+|\s+x\s+|\s+y\s+/i)[0]
+    .trim()
+  return primary || raw.trim()
+}
+
 function extractRow(
   textRow: string[],
   numRow: (string | number)[],
@@ -166,7 +185,7 @@ function extractRow(
       channel_costs: getN(colMap.channel_costs),
       other_costs:   getN(colMap.other_costs),
       currency:      get(colMap.currency) || currency,
-      artist:        get(colMap.artist) || 'Unknown',
+      artist:        extractPrimaryArtist(get(colMap.artist)) || 'Unknown',
       track:         get(colMap.track)  || 'Unknown',
       album:         get(colMap.album)  || '',
       upc:           get(colMap.upc),
@@ -176,7 +195,7 @@ function extractRow(
       quantity:      isNaN(qty) ? 0 : qty,
       sale_period:   salePeriod,
       // DB compatibility aliases
-      artist_name:   get(colMap.artist) || 'Unknown',
+      artist_name:   extractPrimaryArtist(get(colMap.artist)) || 'Unknown',
       song_title:    get(colMap.track)  || 'Unknown',
       album_name:    get(colMap.album)  || '',
       store:         get(colMap.platform) || 'Unknown',
