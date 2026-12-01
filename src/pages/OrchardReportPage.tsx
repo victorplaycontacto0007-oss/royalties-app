@@ -1,53 +1,23 @@
 /**
- * OrchardReportPage.tsx
- *
- * Root page component for the Orchard Report Analyzer.
- *
- * This component is the SINGLE source of truth for:
- *  - records: OrchardRecord[]      — accumulated from one or more imported files
- *  - filters: FilterState           — all active filter dimensions
- *  - drillDown state               — currently open drill-down drawer
- *  - activeTab                      — selected analytics tab
- *
- * Records are now persisted to Supabase on upload and loaded back on mount,
- * so they survive page refresh and are available on any device.
- *
- * All analytics are pre-computed here via useMemo and passed as props to tab
- * components. Tab components do NOT call analytics functions directly.
- *
- * Layout:
- *  - When records.length === 0: shows OrchardUploadPanel only
- *  - When records.length > 0:   shows OrchardFilterBar + tab bar + active tab
- *                                + OrchardDrillDownDrawer (conditionally)
- *
- * Requirements: 1.3, 1.4, 13.1, 14.1, 14.4, 14.5, 17.4, 17.5
+ * OrchardReportPage.tsx — Con biblioteca de reportes guardados en IndexedDB.
  */
 
 import { useState, useMemo, useCallback, useEffect } from 'react'
-import { BarChart2, Globe, BookOpen, AlertTriangle, CheckSquare, LayoutDashboard, Loader2, Trash2 } from 'lucide-react'
+import {
+  BarChart2, Globe, BookOpen, AlertTriangle, CheckSquare,
+  LayoutDashboard, Upload, Trash2, Download, FolderOpen,
+  FileText, Clock, ChevronRight, Plus, X, DollarSign, TrendingUp,
+} from 'lucide-react'
+import { motion, AnimatePresence } from 'framer-motion'
 
 import type { OrchardRecord } from '../royalty-engine/StreamTypeClassifier'
 import type { FilterState } from '../lib/orchard-analytics'
 import {
-  applyFilters,
-  computeBreakdown,
-  computePlatformSummaries,
-  computeCountrySummaries,
-  computeMatrix,
-  computeArtistSummaries,
-  computeTrackSummaries,
-  computeReleaseSummaries,
-  computeNoRoyaltyReport,
-  computeReconciliation,
-  computeRankings,
-  getDateRange,
+  applyFilters, computeBreakdown, computePlatformSummaries,
+  computeCountrySummaries, computeMatrix, computeArtistSummaries,
+  computeTrackSummaries, computeReleaseSummaries, computeNoRoyaltyReport,
+  computeReconciliation, computeRankings, getDateRange,
 } from '../lib/orchard-analytics'
-import {
-  loadOrchardReports,
-  deleteOrchardReport,
-  type SavedOrchardReport,
-} from '../lib/orchardReportService'
-import { useAuth } from '../contexts/AuthContext'
 
 import OrchardUploadPanel from '../components/orchard/OrchardUploadPanel'
 import OrchardFilterBar from '../components/orchard/OrchardFilterBar'
@@ -59,287 +29,480 @@ import OrchardCatalogTab from '../components/orchard/OrchardCatalogTab'
 import OrchardNoRoyaltyTab from '../components/orchard/OrchardNoRoyaltyTab'
 import OrchardReconciliationTab from '../components/orchard/OrchardReconciliationTab'
 
-// ─── Tab definitions ──────────────────────────────────────────────────────────
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 type TabId = 'dashboard' | 'platforms' | 'countries' | 'catalog' | 'noroyalty' | 'reconciliation'
 
-interface TabDef {
-  id: TabId
-  label: string
-  Icon: React.ElementType
-}
-
-const TABS: TabDef[] = [
-  { id: 'dashboard',      label: 'Dashboard',       Icon: LayoutDashboard },
-  { id: 'platforms',      label: 'Plataformas',     Icon: BarChart2       },
-  { id: 'countries',      label: 'Países',          Icon: Globe           },
-  { id: 'catalog',        label: 'Catálogo',        Icon: BookOpen        },
-  { id: 'noroyalty',      label: 'Sin Royalty',     Icon: AlertTriangle   },
-  { id: 'reconciliation', label: 'Reconciliación',  Icon: CheckSquare     },
+const TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
+  { id: 'dashboard',      label: 'Dashboard',      Icon: LayoutDashboard },
+  { id: 'platforms',      label: 'Plataformas',    Icon: BarChart2       },
+  { id: 'countries',      label: 'Países',         Icon: Globe           },
+  { id: 'catalog',        label: 'Catálogo',       Icon: BookOpen        },
+  { id: 'noroyalty',      label: 'Sin Royalty',    Icon: AlertTriangle   },
+  { id: 'reconciliation', label: 'Reconciliación', Icon: CheckSquare     },
 ]
 
-// ─── Empty filter state ───────────────────────────────────────────────────────
-
 const EMPTY_FILTERS: FilterState = {
-  period:               null,
-  platform:             null,
-  country:              null,
-  artist:               null,
-  track:                null,
-  release:              null,
-  isrc:                 null,
-  upc:                  null,
-  normalizedStreamType: null,
-  rawStreamType:        null,
+  period: null, platform: null, country: null, artist: null, track: null,
+  release: null, isrc: null, upc: null, normalizedStreamType: null, rawStreamType: null,
 }
 
-// ─── Component ────────────────────────────────────────────────────────────────
+interface SavedReport {
+  id:      string
+  name:    string
+  savedAt: string
+  records: number
+  periods: string[]
+  revenue: number
+  streams: number
+  data:    OrchardRecord[]
+}
 
-export default function OrchardReportPage() {
-  const { user } = useAuth()
+// ─── IndexedDB storage ────────────────────────────────────────────────────────
 
-  // ── Core state ─────────────────────────────────────────────────────────────
-  const [records,       setRecords]       = useState<OrchardRecord[]>([])
-  const [savedReports,  setSavedReports]  = useState<SavedOrchardReport[]>([])
-  const [loading,       setLoading]       = useState(true)
-  const [loadError,     setLoadError]     = useState<string>('')
-  const [filters,       setFilters]       = useState<FilterState>(EMPTY_FILTERS)
-  const [activeTab,     setActiveTab]     = useState<TabId>('dashboard')
-  const [drillDown,     setDrillDown]     = useState<{
-    records: OrchardRecord[]
-    label: string
-  } | null>(null)
+const DB_NAME    = 'orchard_reports_db'
+const DB_VERSION = 1
+const STORE_NAME = 'reports'
 
-  // ── Load existing reports from Supabase on mount ───────────────────────────
-  useEffect(() => {
-    if (!user) { setLoading(false); return }
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
+    req.onsuccess = () => resolve(req.result)
+    req.onerror   = () => reject(req.error)
+  })
+}
 
-    setLoading(true)
-    setLoadError('')
+async function saveReportToDB(report: SavedReport): Promise<void> {
+  try {
+    const db = await openDB()
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    tx.objectStore(STORE_NAME).put(report)
+    await new Promise<void>((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error) })
+  } catch (e) { console.warn('[Orchard] IDB save failed', e) }
+}
 
-    loadOrchardReports(user.id)
-      .then(({ reports, records: loaded }) => {
-        setSavedReports(reports)
-        if (loaded.length > 0) setRecords(loaded)
-      })
-      .catch(err => {
-        const msg = err instanceof Error ? err.message : String(err)
-        setLoadError(`No se pudieron cargar los reportes guardados: ${msg}`)
-        console.error('loadOrchardReports error:', err)
-      })
-      .finally(() => setLoading(false))
-  }, [user])
-
-  // ── Upload handler — APPENDS records AND marks them already-saved ─────────
-  const handleRecordsLoaded = useCallback((newRecords: OrchardRecord[]) => {
-    setRecords(prev => {
-      // Deduplicate by (sourceFile, rowIndex) to prevent double-import on
-      // page refresh if the user re-uploads the same file
-      const existingKeys = new Set(prev.map(r => `${r.sourceFile}::${r.rowIndex}`))
-      const fresh = newRecords.filter(r => !existingKeys.has(`${r.sourceFile}::${r.rowIndex}`))
-      return [...prev, ...fresh]
+async function loadReportFromDB(id: string): Promise<OrchardRecord[]> {
+  try {
+    const db = await openDB()
+    const tx = db.transaction(STORE_NAME, 'readonly')
+    return new Promise((res, rej) => {
+      const req = tx.objectStore(STORE_NAME).get(id)
+      req.onsuccess = () => res((req.result as SavedReport)?.data ?? [])
+      req.onerror   = () => rej(req.error)
     })
-    // Refresh the saved-reports list (new header row was just inserted by OrchardUploadPanel)
-    if (user) {
-      loadOrchardReports(user.id)
-        .then(({ reports }) => setSavedReports(reports))
-        .catch(console.error)
-    }
-  }, [user])
+  } catch { return [] }
+}
 
-  // ── Delete a saved report ──────────────────────────────────────────────────
-  const handleDeleteReport = useCallback(async (report: SavedOrchardReport) => {
-    try {
-      await deleteOrchardReport(report.id, report.file_path)
-      setSavedReports(prev => prev.filter(r => r.id !== report.id))
-      // Remove records that came from this report's source files
-      setRecords(prev => prev.filter(r => !report.source_files.includes(r.sourceFile)))
-    } catch (err) {
-      console.error('deleteOrchardReport error:', err)
-    }
-  }, [])
+async function deleteReportFromDB(id: string): Promise<void> {
+  try {
+    const db = await openDB()
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    tx.objectStore(STORE_NAME).delete(id)
+  } catch { /* ignore */ }
+}
 
-  // ── onMetricClick — passed to all tabs; opens the drill-down drawer ────────
-  const handleMetricClick = useCallback((matchingRecords: OrchardRecord[], label: string) => {
-    setDrillDown({ records: matchingRecords, label })
-  }, [])
+async function loadAllFromDB(): Promise<SavedReport[]> {
+  try {
+    const db = await openDB()
+    const tx = db.transaction(STORE_NAME, 'readonly')
+    return new Promise((res, rej) => {
+      const req = tx.objectStore(STORE_NAME).getAll()
+      req.onsuccess = () => res((req.result ?? []) as SavedReport[])
+      req.onerror   = () => rej(req.error)
+    })
+  } catch { return [] }
+}
 
-  // ── Close drill-down ────────────────────────────────────────────────────────
-  const handleDrawerClose = useCallback(() => {
-    setDrillDown(null)
-  }, [])
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
-  // ── Filtered records (useMemo) ─────────────────────────────────────────────
-  const filteredRecords = useMemo(
-    () => applyFilters(records, filters),
-    [records, filters],
-  )
-
-  // ── Pre-computed analytics (all via useMemo from filteredRecords) ──────────
-  // Tab components receive these as props and do NOT call analytics functions.
-
-  const breakdown = useMemo(
-    () => computeBreakdown(filteredRecords),
-    [filteredRecords],
-  )
-
-  const platformSummaries = useMemo(
-    () => computePlatformSummaries(filteredRecords),
-    [filteredRecords],
-  )
-
-  const countrySummaries = useMemo(
-    () => computeCountrySummaries(filteredRecords),
-    [filteredRecords],
-  )
-
-  const matrix = useMemo(
-    () => computeMatrix(filteredRecords),
-    [filteredRecords],
-  )
-
-  const artistSummaries = useMemo(
-    () => computeArtistSummaries(filteredRecords),
-    [filteredRecords],
-  )
-
-  const trackSummaries = useMemo(
-    () => computeTrackSummaries(filteredRecords),
-    [filteredRecords],
-  )
-
-  const releaseSummaries = useMemo(
-    () => computeReleaseSummaries(filteredRecords),
-    [filteredRecords],
-  )
-
-  const noRoyaltyEntries = useMemo(
-    () => computeNoRoyaltyReport(filteredRecords),
-    [filteredRecords],
-  )
-
-  const reconciliation = useMemo(
-    () => computeReconciliation(filteredRecords),
-    [filteredRecords],
-  )
-
-  const rankings = useMemo(
-    () => computeRankings(filteredRecords),
-    [filteredRecords],
-  )
-
-  const dateRange = useMemo(
-    () => getDateRange(filteredRecords),
-    [filteredRecords],
-  )
-
-  // ── Loading view ──────────────────────────────────────────────────────────
-  if (loading) {
-    return (
-      <div className="min-h-full flex flex-col items-center justify-center px-4 py-12 bg-white">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-        <p className="text-text-muted text-sm mt-3">Cargando reportes guardados...</p>
-      </div>
-    )
+function buildReport(records: OrchardRecord[], name: string): SavedReport {
+  return {
+    id:      `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    savedAt: new Date().toISOString(),
+    records: records.length,
+    periods: [...new Set(records.map(r => r.sale_period))].sort(),
+    revenue: records.reduce((s, r) => s + r.net_total, 0),
+    streams: records.reduce((s, r) => s + r.quantity, 0),
+    data:    records,
   }
+}
 
-  // ── Upload-only view ──────────────────────────────────────────────────────
-  if (records.length === 0) {
-    return (
-      <div className="min-h-full flex flex-col items-center justify-center px-4 py-12 bg-white">
-        <div className="w-full max-w-xl flex flex-col gap-6">
-          {/* Header */}
-          <div className="text-center">
-            <h1 className="text-2xl font-bold text-text-primary">Orchard Report Analyzer</h1>
-            <p className="text-text-muted text-sm mt-2">
-              Importa un reporte de The Orchard (TSV, CSV o XLSX) para comenzar el análisis.
-            </p>
-          </div>
+function exportCSV(records: OrchardRecord[]) {
+  const cols = ['period','platform','country','artist','track','album','isrc','streamType','streams','revenue','currency']
+  const rows = records.map(r => [r.sale_period,r.platform,r.country,r.artist,r.track,r.album,r.isrc,r.normalizedStreamType,r.quantity,r.net_total,r.currency])
+  const csv  = [cols,...rows].map(r => r.map(v => `"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\n')
+  const a    = document.createElement('a')
+  a.href     = URL.createObjectURL(new Blob([csv],{type:'text/csv'}))
+  a.download = `orchard-export-${new Date().toISOString().slice(0,10)}.csv`
+  a.click()
+}
 
-          {/* Load error */}
-          {loadError && (
-            <div className="flex items-start gap-2 p-3 rounded-xl bg-warning/5 border border-warning/20">
-              <AlertTriangle className="w-4 h-4 text-warning flex-shrink-0 mt-0.5" />
-              <p className="text-warning text-xs">{loadError}</p>
-            </div>
-          )}
+const fmtR  = (n: number) => `$${n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`
+const fmtDt = (iso: string) => new Date(iso).toLocaleDateString('es-MX',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})
 
-          {/* Upload panel */}
-          <OrchardUploadPanel onRecordsLoaded={handleRecordsLoaded} />
-        </div>
-      </div>
-    )
-  }
+// ─── Library view ─────────────────────────────────────────────────────────────
 
-  // ── Loaded view: filter bar + tab bar + tab content ───────────────────────
+function LibraryView({ saved, onLoad, onDelete, onNew }: {
+  saved:    SavedReport[]
+  onLoad:   (r: SavedReport) => void
+  onDelete: (id: string) => void
+  onNew:    () => void
+}) {
+  const totalRevenue = saved.reduce((s, r) => s + r.revenue, 0)
+  const totalStreams  = saved.reduce((s, r) => s + r.streams, 0)
+
   return (
     <div className="min-h-full flex flex-col bg-white">
 
-      {/* ── Page header ──────────────────────────────────────────────────── */}
-      <div className="px-6 pt-6 pb-4 border-b border-border flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-text-primary">Orchard Report Analyzer</h1>
-          <p className="text-text-muted text-xs mt-0.5">
-            {records.length.toLocaleString()} registros importados
-            {filteredRecords.length !== records.length && (
-              <span className="ml-1 text-primary font-medium">
-                · {filteredRecords.length.toLocaleString()} tras filtros
-              </span>
-            )}
-          </p>
+      {/* ── Header ── */}
+      <div className="px-6 pt-5 pb-4 border-b border-border flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
+            <BarChart2 className="w-5 h-5 text-primary" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-text-primary leading-none">Orchard Analyzer</h1>
+            <p className="text-text-muted text-xs mt-0.5">
+              {saved.length > 0
+                ? `${saved.length} reporte${saved.length !== 1 ? 's' : ''} guardado${saved.length !== 1 ? 's' : ''}`
+                : 'Sin reportes guardados'}
+            </p>
+          </div>
         </div>
+        <button onClick={onNew} className="btn-primary text-sm gap-2">
+          <Plus className="w-4 h-4" />
+          Nuevo reporte
+        </button>
+      </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Saved reports list with delete buttons */}
-          {savedReports.length > 0 && (
-            <details className="relative">
-              <summary className="cursor-pointer text-xs text-text-secondary font-medium px-3 py-1.5 rounded-lg border border-border hover:bg-surface-2 transition-colors select-none">
-                {savedReports.length} reporte{savedReports.length !== 1 ? 's' : ''} guardado{savedReports.length !== 1 ? 's' : ''}
-              </summary>
-              <div className="absolute right-0 top-full mt-1 z-30 bg-white border border-border rounded-xl shadow-lg min-w-[260px] max-h-64 overflow-y-auto">
-                {savedReports.map(rep => (
-                  <div key={rep.id} className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-surface-2 group">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs text-text-primary font-medium truncate">{rep.file_name}</p>
-                      <p className="text-[10px] text-text-muted">{rep.record_count.toLocaleString()} registros</p>
+      {/* ── Content ── */}
+      <div className="flex-1 px-6 py-6">
+        {saved.length === 0 ? (
+
+          /* Empty state */
+          <div className="flex flex-col items-center justify-center py-24 gap-4">
+            <div className="w-16 h-16 rounded-2xl bg-surface-2 flex items-center justify-center">
+              <FolderOpen className="w-8 h-8 text-text-muted" />
+            </div>
+            <div className="text-center">
+              <p className="text-text-primary font-semibold">Sin reportes guardados</p>
+              <p className="text-text-muted text-sm mt-1">Sube un reporte de The Orchard para comenzar.</p>
+            </div>
+            <button onClick={onNew} className="btn-secondary gap-2 mt-2">
+              <Upload className="w-4 h-4" />
+              Subir reporte
+            </button>
+          </div>
+
+        ) : (
+
+          <div className="flex flex-col gap-6">
+
+            {/* ── Tarjetas totales (arriba) ── */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="card flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-text-muted text-sm mb-1">Ingresos totales</p>
+                  <p className="text-primary font-bold text-2xl">
+                    {totalRevenue.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2})}
+                  </p>
+                </div>
+                <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0">
+                  <DollarSign className="w-5 h-5 text-primary" />
+                </div>
+              </div>
+              <div className="card flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-text-muted text-sm mb-1">Total streams</p>
+                  <p className="text-success font-bold text-2xl">
+                    {totalStreams.toLocaleString('en-US')}
+                  </p>
+                </div>
+                <div className="w-11 h-11 rounded-xl bg-success/10 flex items-center justify-center flex-shrink-0">
+                  <TrendingUp className="w-5 h-5 text-success" />
+                </div>
+              </div>
+            </div>
+
+            {/* ── Lista de reportes (abajo) ── */}
+            <div className="flex flex-col gap-3">
+              <p className="text-text-secondary text-sm font-medium">Mis reportes</p>
+              {saved.map(report => (
+                <div
+                  key={report.id}
+                  className="card p-0 flex items-center hover:shadow-card-hover transition-shadow cursor-pointer group"
+                  onClick={() => onLoad(report)}
+                >
+                  <div className="w-1 self-stretch bg-primary rounded-l-2xl flex-shrink-0" />
+                  <div className="pl-4 pr-3 py-4 flex-shrink-0">
+                    <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
+                      <FileText className="w-5 h-5 text-primary" />
                     </div>
+                  </div>
+                  <div className="flex-1 min-w-0 py-4 pr-4">
+                    <p className="text-text-primary font-semibold text-sm truncate" title={report.name}>
+                      {report.name}
+                    </p>
+                    <div className="flex items-center gap-3 mt-1 flex-wrap">
+                      <span className="text-text-muted text-xs flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {fmtDt(report.savedAt)}
+                      </span>
+                      <span className="text-text-muted text-xs">
+                        {report.records.toLocaleString()} registros
+                      </span>
+                      {report.periods.length > 0 && (
+                        <span className="badge badge-primary">
+                          {report.periods.length === 1
+                            ? report.periods[0]
+                            : `${report.periods[0]} – ${report.periods[report.periods.length - 1]}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="hidden sm:flex items-center gap-6 pr-4 text-right flex-shrink-0">
+                    <div>
+                      <p className="text-text-muted text-[11px]">Ingresos</p>
+                      <p className="text-text-primary font-semibold text-sm">{fmtR(report.revenue)}</p>
+                    </div>
+                    <div>
+                      <p className="text-text-muted text-[11px]">Streams</p>
+                      <p className="text-text-primary font-semibold text-sm">{report.streams.toLocaleString()}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 pr-4 flex-shrink-0">
+                    <span className="text-primary text-xs font-medium opacity-0 group-hover:opacity-100 transition-opacity mr-1">Ver</span>
+                    <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-primary transition-colors" />
                     <button
-                      onClick={() => handleDeleteReport(rep)}
-                      title="Eliminar reporte"
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded text-error hover:bg-error/10 transition-all"
+                      onClick={e => {
+                        e.stopPropagation()
+                        if (confirm(`¿Eliminar "${report.name}"?`)) onDelete(report.id)
+                      }}
+                      className="ml-1 p-1.5 rounded-lg text-text-muted hover:text-error hover:bg-error/10 transition-colors opacity-0 group-hover:opacity-100"
+                      title="Eliminar"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ))}
-              </div>
-            </details>
-          )}
+                </div>
+              ))}
+            </div>
 
-          {/* "Add more files" — available even when loaded */}
-          <OrchardUploadPanel onRecordsLoaded={handleRecordsLoaded} />
+          </div>
+
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ─── Upload modal ─────────────────────────────────────────────────────────────
+
+function UploadModal({ onLoaded, onClose }: {
+  onLoaded: (records: OrchardRecord[], name: string) => void
+  onClose:  () => void
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.95 }}
+        className="w-full max-w-lg bg-white rounded-2xl shadow-xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <h2 className="text-base font-bold text-text-primary">Subir reporte Orchard</h2>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-surface-2 text-text-muted transition-colors">
+            <X className="w-4 h-4" />
+          </button>
         </div>
+        <div className="p-6">
+          <OrchardUploadPanel
+            onRecordsLoaded={(records, name) => { onLoaded(records, name ?? 'Reporte'); onClose() }}
+          />
+        </div>
+      </motion.div>
+    </div>
+  )
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
+
+export default function OrchardReportPage() {
+  const [saved,        setSaved]        = useState<SavedReport[]>([])
+  const [activeReport, setActiveReport] = useState<SavedReport | null>(null)
+  const [records,      setRecords]      = useState<OrchardRecord[]>([])
+  const [filters,      setFilters]      = useState<FilterState>(EMPTY_FILTERS)
+  const [activeTab,    setActiveTab]    = useState<TabId>('dashboard')
+  const [drillDown,    setDrillDown]    = useState<{ records: OrchardRecord[]; label: string } | null>(null)
+  const [showUpload,   setShowUpload]   = useState(false)
+  const [showAddMore,  setShowAddMore]  = useState(false)
+
+  // Load all reports from IndexedDB on mount
+  useEffect(() => {
+    loadAllFromDB().then(all => {
+      setSaved([...all].sort((a, b) => b.savedAt.localeCompare(a.savedAt)))
+    })
+  }, [])
+
+  const handleLoad = useCallback(async (report: SavedReport) => {
+    const data = report.data.length > 0 ? report.data : await loadReportFromDB(report.id)
+    setActiveReport({ ...report, data })
+    setRecords(data)
+    setFilters(EMPTY_FILTERS)
+    setActiveTab('dashboard')
+  }, [])
+
+  const handleDelete = useCallback(async (id: string) => {
+    await deleteReportFromDB(id)
+    setSaved(prev => prev.filter(r => r.id !== id))
+  }, [])
+
+  const handleNewRecords = useCallback(async (newRecords: OrchardRecord[], fileName?: string) => {
+    const name = fileName ?? 'Reporte'
+    if (activeReport) {
+      const merged: OrchardRecord[] = [...records, ...newRecords]
+      const updated: SavedReport = {
+        ...activeReport,
+        records: merged.length,
+        periods: [...new Set(merged.map(r => r.sale_period))].sort(),
+        revenue: merged.reduce((s, r) => s + r.net_total, 0),
+        streams: merged.reduce((s, r) => s + r.quantity, 0),
+        data:    merged,
+      }
+      await saveReportToDB(updated)
+      setSaved(prev => prev.map(r => r.id === activeReport.id ? updated : r))
+      setActiveReport(updated)
+      setRecords(merged)
+    } else {
+      const report = buildReport(newRecords, name)
+      await saveReportToDB(report)
+      setSaved(prev => [report, ...prev])
+      setActiveReport(report)
+      setRecords(report.data)
+      setFilters(EMPTY_FILTERS)
+      setActiveTab('dashboard')
+    }
+    setShowUpload(false)
+    setShowAddMore(false)
+  }, [activeReport, records])
+
+  const handleBackToLibrary = useCallback(() => {
+    setActiveReport(null)
+    setRecords([])
+    setFilters(EMPTY_FILTERS)
+    setDrillDown(null)
+  }, [])
+
+  // ── Analytics ────────────────────────────────────────────────────────────
+  const filteredRecords   = useMemo(() => applyFilters(records, filters),           [records, filters])
+  const breakdown         = useMemo(() => computeBreakdown(filteredRecords),        [filteredRecords])
+  const platformSummaries = useMemo(() => computePlatformSummaries(filteredRecords),[filteredRecords])
+  const countrySummaries  = useMemo(() => computeCountrySummaries(filteredRecords), [filteredRecords])
+  const matrix            = useMemo(() => computeMatrix(filteredRecords),           [filteredRecords])
+  const artistSummaries   = useMemo(() => computeArtistSummaries(filteredRecords),  [filteredRecords])
+  const trackSummaries    = useMemo(() => computeTrackSummaries(filteredRecords),   [filteredRecords])
+  const releaseSummaries  = useMemo(() => computeReleaseSummaries(filteredRecords), [filteredRecords])
+  const noRoyaltyEntries  = useMemo(() => computeNoRoyaltyReport(filteredRecords),  [filteredRecords])
+  const reconciliation    = useMemo(() => computeReconciliation(filteredRecords),   [filteredRecords])
+  const rankings          = useMemo(() => computeRankings(filteredRecords),         [filteredRecords])
+  const dateRange         = useMemo(() => getDateRange(filteredRecords),            [filteredRecords])
+
+  // ── Library view ─────────────────────────────────────────────────────────
+  if (!activeReport) {
+    return (
+      <>
+        <LibraryView
+          saved={saved}
+          onLoad={handleLoad}
+          onDelete={handleDelete}
+          onNew={() => setShowUpload(true)}
+        />
+        <AnimatePresence>
+          {showUpload && (
+            <UploadModal onLoaded={handleNewRecords} onClose={() => setShowUpload(false)} />
+          )}
+        </AnimatePresence>
+      </>
+    )
+  }
+
+  // ── Report view ───────────────────────────────────────────────────────────
+  const totalRevenue = breakdown.total.revenue
+  const totalStreams  = breakdown.total.streams
+
+  return (
+    <div className="min-h-full flex flex-col bg-white">
+
+      {/* Header */}
+      <div className="px-6 pt-5 pb-4 border-b border-border bg-white flex items-center justify-between gap-4 flex-wrap">
+
+        {/* Left: back + title */}
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={handleBackToLibrary}
+            className="w-9 h-9 rounded-xl bg-surface-2 hover:bg-surface-3 flex items-center justify-center transition-colors flex-shrink-0"
+            title="Volver a la biblioteca"
+          >
+            <FolderOpen className="w-4 h-4 text-text-secondary" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-text-primary leading-none truncate max-w-[320px]" title={activeReport.name}>
+              {activeReport.name}
+            </h1>
+            <p className="text-text-muted text-xs mt-0.5">
+              {records.length.toLocaleString()} registros
+              {dateRange && (
+                <span className="ml-1.5">
+                  · {dateRange.min}{dateRange.min !== dateRange.max ? ` – ${dateRange.max}` : ''}
+                </span>
+              )}
+              {filteredRecords.length !== records.length && (
+                <span className="ml-1.5 text-primary font-medium">
+                  · {filteredRecords.length.toLocaleString()} tras filtros
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+
+        {/* Right: pill + buttons */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-surface-2 border border-border text-xs">
+            <span className="text-text-muted">Ingresos</span>
+            <span className="font-semibold text-text-primary">{fmtR(totalRevenue)}</span>
+            <span className="w-px h-3 bg-border" />
+            <span className="text-text-muted">Streams</span>
+            <span className="font-semibold text-text-primary">{totalStreams.toLocaleString()}</span>
+          </div>
+          <button onClick={() => exportCSV(filteredRecords)} className="btn-secondary text-xs py-2 px-3 gap-1.5">
+            <Download className="w-3.5 h-3.5" />
+            Exportar
+          </button>
+          <button onClick={() => setShowAddMore(true)} className="btn-secondary text-xs py-2 px-3 gap-1.5">
+            <Plus className="w-3.5 h-3.5" />
+            Agregar
+          </button>
+        </div>
+
       </div>
 
-      {/* ── Filter bar — only rendered when at least one filter is active ── */}
-      <OrchardFilterBar
-        filters={filters}
-        records={records}
-        onFiltersChange={setFilters}
-      />
+      {/* Filter bar */}
+      <OrchardFilterBar filters={filters} records={records} onFiltersChange={setFilters} />
 
-      {/* ── Tab bar ──────────────────────────────────────────────────────── */}
-      <div className="flex items-center gap-0 px-6 border-b border-border overflow-x-auto flex-shrink-0">
+      {/* Tab bar */}
+      <div className="flex items-center px-6 border-b border-border overflow-x-auto flex-shrink-0 bg-white">
         {TABS.map(({ id, label, Icon }) => {
-          const isActive = activeTab === id
+          const active = activeTab === id
           return (
             <button
               key={id}
               onClick={() => setActiveTab(id)}
               className={[
-                'flex items-center gap-1.5 px-4 py-3 text-sm font-medium whitespace-nowrap',
-                'border-b-2 transition-colors -mb-px',
-                isActive
+                'flex items-center gap-1.5 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px',
+                active
                   ? 'border-primary text-primary'
                   : 'border-transparent text-text-muted hover:text-text-secondary hover:border-border',
               ].join(' ')}
@@ -351,71 +514,45 @@ export default function OrchardReportPage() {
         })}
       </div>
 
-      {/* ── Tab content ──────────────────────────────────────────────────── */}
+      {/* Tab content */}
       <div className="flex-1 overflow-y-auto">
         <div className="px-6 py-6">
-          {activeTab === 'dashboard' && (
-            <OrchardDashboardTab
-              breakdown={breakdown}
-              rankings={rankings}
-              dateRange={dateRange}
-              allRecords={filteredRecords}
-              onDrillDown={handleMetricClick}
-            />
-          )}
-
-          {activeTab === 'platforms' && (
-            <OrchardPlatformsTab
-              platformSummaries={platformSummaries}
-              countrySummaries={countrySummaries}
-              allRecords={filteredRecords}
-              onDrillDown={handleMetricClick}
-            />
-          )}
-
-          {activeTab === 'countries' && (
-            <OrchardCountriesTab
-              matrix={matrix}
-              allRecords={filteredRecords}
-              onDrillDown={handleMetricClick}
-            />
-          )}
-
-          {activeTab === 'catalog' && (
-            <OrchardCatalogTab
-              artistSummaries={artistSummaries}
-              trackSummaries={trackSummaries}
-              releaseSummaries={releaseSummaries}
-              allRecords={filteredRecords}
-              onDrillDown={handleMetricClick}
-            />
-          )}
-
-          {activeTab === 'noroyalty' && (
-            <OrchardNoRoyaltyTab
-              noRoyaltyEntries={noRoyaltyEntries}
-              allRecords={filteredRecords}
-              onDrillDown={handleMetricClick}
-            />
-          )}
-
-          {activeTab === 'reconciliation' && (
-            <OrchardReconciliationTab
-              reconciliation={reconciliation}
-            />
-          )}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+            >
+              {activeTab === 'dashboard'      && <OrchardDashboardTab     breakdown={breakdown} rankings={rankings} dateRange={dateRange} allRecords={filteredRecords} onDrillDown={(r,l) => setDrillDown({records:r,label:l})} />}
+              {activeTab === 'platforms'      && <OrchardPlatformsTab     platformSummaries={platformSummaries} countrySummaries={countrySummaries} allRecords={filteredRecords} onDrillDown={(r,l) => setDrillDown({records:r,label:l})} />}
+              {activeTab === 'countries'      && <OrchardCountriesTab     matrix={matrix} allRecords={filteredRecords} onDrillDown={(r,l) => setDrillDown({records:r,label:l})} />}
+              {activeTab === 'catalog'        && <OrchardCatalogTab       artistSummaries={artistSummaries} trackSummaries={trackSummaries} releaseSummaries={releaseSummaries} allRecords={filteredRecords} onDrillDown={(r,l) => setDrillDown({records:r,label:l})} />}
+              {activeTab === 'noroyalty'      && <OrchardNoRoyaltyTab     noRoyaltyEntries={noRoyaltyEntries} allRecords={filteredRecords} onDrillDown={(r,l) => setDrillDown({records:r,label:l})} />}
+              {activeTab === 'reconciliation' && <OrchardReconciliationTab reconciliation={reconciliation} />}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </div>
 
-      {/* ── Drill-down drawer (conditionally rendered) ─────────────────── */}
-      {drillDown !== null && (
+      {/* Add more modal */}
+      <AnimatePresence>
+        {showAddMore && (
+          <UploadModal onLoaded={handleNewRecords} onClose={() => setShowAddMore(false)} />
+        )}
+      </AnimatePresence>
+
+      {/* Drill-down drawer */}
+      {drillDown && (
         <OrchardDrillDownDrawer
           isOpen={true}
           records={drillDown.records}
           label={drillDown.label}
-          onClose={handleDrawerClose}
+          onClose={() => setDrillDown(null)}
         />
       )}
+
     </div>
   )
 }
