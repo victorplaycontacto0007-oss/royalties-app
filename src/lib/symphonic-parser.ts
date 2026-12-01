@@ -1,5 +1,6 @@
 /**
  * symphonic-parser.ts
+ * @see CurrencyGroup in royalty-engine/CurrencyGrouper.ts for the shared shape
  *
  * Detects Symphonic revenue-detail CSV files and normalises their rows into
  * the same shape that the RUPE engine expects.
@@ -27,6 +28,7 @@
 
 import Papa from 'papaparse'
 import * as XLSX from 'xlsx'
+import type { CurrencyGroup } from '../royalty-engine/CurrencyGrouper'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -70,6 +72,7 @@ export interface SymphonicParseResult {
   statementPeriod: string
   rowErrors:       number
   log:             string[]
+  currencyGroups:  CurrencyGroup[]
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -83,11 +86,45 @@ function normaliseHeader(raw: string): string {
     .replace(/[^a-z0-9]/g, '')
 }
 
-/** Parse a revenue string to float with high fidelity. */
+/** Parse a revenue string to float with high fidelity.
+ * Handles: "1234.56", "1,234.56", "1.234,56", "(1234.56)" negatives */
 function parseRevenue(raw: string): number {
   if (!raw || raw.trim() === '') return 0
-  const cleaned = raw.trim().replace(/,/g, '')
-  const val = parseFloat(cleaned)
+  let s = raw.trim()
+
+  // Remove currency symbols
+  s = s.replace(/[$€£¥₩₹]/g, '').trim()
+
+  // Handle negative in parentheses: (123.45) → -123.45
+  s = s.replace(/^\(([^)]+)\)$/, '-$1')
+
+  if (!s || s === '-') return 0
+
+  const hasDot   = s.includes('.')
+  const hasComma = s.includes(',')
+
+  if (hasDot && hasComma) {
+    const lastDot   = s.lastIndexOf('.')
+    const lastComma = s.lastIndexOf(',')
+    if (lastDot > lastComma) {
+      // US format: 1,234.56
+      s = s.replace(/,/g, '')
+    } else {
+      // EU format: 1.234,56
+      s = s.replace(/\./g, '').replace(',', '.')
+    }
+  } else if (hasComma && !hasDot) {
+    const parts = s.split(',')
+    if (parts.length === 2 && parts[1].length <= 2) {
+      // Decimal comma: 1234,56
+      s = s.replace(',', '.')
+    } else {
+      // Thousands comma: 1,234
+      s = s.replace(/,/g, '')
+    }
+  }
+
+  const val = parseFloat(s)
   return isNaN(val) ? 0 : val
 }
 
@@ -163,18 +200,86 @@ const COLUMN_MAP: Record<string, keyof SymphonicRow | '__skip'> = {
   accountcurrency:          'account_currency',
   royaltytype:              'royalty_type',
   originalstatementperiod:  'original_statement_period',
+  // Revenue column — many aliases to handle header variations
   revenue:                  'revenue_raw',
+  revenues:                 'revenue_raw',
+  revenueusd:               'revenue_raw',
+  netrevenue:               'revenue_raw',
+  netrevenueusd:            'revenue_raw',
+  earnings:                 'revenue_raw',
+  earningsusd:              'revenue_raw',
+  royalty:                  'revenue_raw',
+  royaltyusd:               'revenue_raw',
+  royaltyamount:            'revenue_raw',
+  royaltyamountusd:         'revenue_raw',
+  amount:                   'revenue_raw',
+  amountusd:                'revenue_raw',
+  nettotal:                 'revenue_raw',
+  netamount:                'revenue_raw',
+  payout:                   'revenue_raw',
+  payment:                  'revenue_raw',
+  income:                   'revenue_raw',
+  totalrevenue:             'revenue_raw',
+  totalearnings:            'revenue_raw',
 }
 
 // ─── parseSymphonicRows() ─────────────────────────────────────────────────────
 
-function buildColumnIndex(headers: string[]): Record<keyof SymphonicRow | '__skip', number> {
+// Revenue-related terms used in the partial-match fallback
+const REVENUE_PARTIAL_SIGNALS = [
+  'revenue', 'earning', 'royalt', 'amount', 'payout', 'payment', 'income', 'nettotal', 'netamount',
+]
+
+// Columns that look like identifiers/codes — never use as revenue fallback
+const REVENUE_EXCLUSIONS = new Set([
+  'isrc', 'upc', 'displayupc', 'manufacturerupc', 'productcode', 'youtubevideoid',
+  'transactiontype', 'transactionsubtype', 'royaltytype', 'accountcurrency',
+  'statementperiod', 'originalstatementperiod', 'servicedetail', 'labelimprint',
+  'store', 'salecountry', 'quantity', 'trackversion', 'productversion',
+])
+
+function buildColumnIndex(headers: string[], log: string[]): Record<keyof SymphonicRow | '__skip', number> {
   const idx: Partial<Record<string, number>> = {}
+
+  // Pass 1: exact match via COLUMN_MAP
   for (let i = 0; i < headers.length; i++) {
     const norm = normaliseHeader(headers[i])
     const field = COLUMN_MAP[norm]
     if (field) idx[field] = i
   }
+
+  // Pass 2: partial match for revenue_raw if still not found
+  if (idx['revenue_raw'] === undefined) {
+    for (let i = 0; i < headers.length; i++) {
+      const norm = normaliseHeader(headers[i])
+      if (REVENUE_EXCLUSIONS.has(norm)) continue
+      if (REVENUE_PARTIAL_SIGNALS.some(sig => norm.includes(sig))) {
+        idx['revenue_raw'] = i
+        log.push(`[INFO] Columna de ingresos (partial match): "${headers[i]}" (pos ${i})`)
+        break
+      }
+    }
+  }
+
+  // Pass 3: last-resort — use the last numeric-looking column
+  if (idx['revenue_raw'] === undefined) {
+    for (let i = headers.length - 1; i >= 0; i--) {
+      const norm = normaliseHeader(headers[i])
+      if (REVENUE_EXCLUSIONS.has(norm)) continue
+      // Skip obvious non-numeric columns
+      if (['store', 'salecountry', 'track', 'product', 'isrc'].some(s => norm.includes(s))) continue
+      idx['revenue_raw'] = i
+      log.push(`[WARN] Columna de ingresos no encontrada — usando última columna como fallback: "${headers[i]}" (pos ${i})`)
+      break
+    }
+  }
+
+  if (idx['revenue_raw'] !== undefined) {
+    log.push(`[INFO] Índice revenue_raw: ${idx['revenue_raw']} → "${headers[idx['revenue_raw'] as number]}"`)
+  } else {
+    log.push('[ERROR] No se encontró ninguna columna de ingresos en el archivo Symphonic')
+  }
+
   return idx as Record<keyof SymphonicRow | '__skip', number>
 }
 
@@ -189,9 +294,20 @@ function parseSymphonicRows(
   log: string[],
 ): { rows: SymphonicRow[]; errors: number } {
   const headers = rawRows[headerIdx]
-  const colIdx  = buildColumnIndex(headers)
+  const colIdx  = buildColumnIndex(headers, log)
   const rows: SymphonicRow[] = []
   let errors = 0
+
+  // Log the full header list for debugging
+  log.push(`[DEBUG] Headers (${headers.length}): ${headers.slice(0, 30).join(' | ')}`)
+
+  const revenueColIdx = colIdx['revenue_raw' as keyof SymphonicRow]
+  if (revenueColIdx === undefined) {
+    log.push('[ERROR] Sin columna de ingresos — todos los revenue serán 0')
+  }
+
+  // Log first 3 data rows' revenue values for diagnostics
+  let revSampleLogged = 0
 
   for (let i = headerIdx + 1; i < rawRows.length; i++) {
     const raw = rawRows[i]
@@ -200,6 +316,12 @@ function parseSymphonicRows(
     const revenueRaw = str(raw, colIdx['revenue_raw' as keyof SymphonicRow])
     const revenue    = parseRevenue(revenueRaw)
     const quantity   = parseQuantity(str(raw, colIdx['quantity' as keyof SymphonicRow]))
+
+    // Log first 3 revenue samples for diagnostics
+    if (revSampleLogged < 3 && (revenueRaw !== '' || quantity > 0)) {
+      log.push(`[DEBUG] Fila ${i}: revenue_raw="${revenueRaw}" → revenue=${revenue}, quantity=${quantity}`)
+      revSampleLogged++
+    }
 
     if (revenueRaw === '' && quantity === 0) {
       errors++
@@ -327,25 +449,34 @@ export async function parseSymphonicFile(file: File): Promise<SymphonicParseResu
 
     const { rows, errors } = parseSymphonicRows(rawRows, headerIdx, log)
 
-    // Derive summary stats
+    // Derive summary stats — group by currency for currencyGroups
     let totalRevenue  = 0
     let totalQuantity = 0
-    const currencies  = new Map<string, number>()
+    const currencyTotals = new Map<string, { total: number; count: number }>()
 
     for (const row of rows) {
-      // Use high-precision addition (accumulate as strings via parseFloat to avoid IEEE 754 drift)
       totalRevenue  += row.revenue
       totalQuantity += row.quantity
       const cur = row.account_currency || 'USD'
-      currencies.set(cur, (currencies.get(cur) ?? 0) + 1)
+      const existing = currencyTotals.get(cur) ?? { total: 0, count: 0 }
+      currencyTotals.set(cur, { total: existing.total + row.revenue, count: existing.count + 1 })
     }
 
     // Pick dominant currency
     let dominantCurrency = 'USD'
     let maxCount = 0
-    for (const [cur, count] of currencies) {
+    for (const [cur, { count }] of currencyTotals) {
       if (count > maxCount) { dominantCurrency = cur; maxCount = count }
     }
+
+    // Build CurrencyGroup[] for saveCurrencyRecords
+    const currencyGroups: CurrencyGroup[] = [...currencyTotals.entries()].map(([currency, { total, count }]) => ({
+      currency,
+      total,
+      totalFixed8:  total.toFixed(8),
+      recordCount:  count,
+      percentage:   totalRevenue !== 0 ? (total / totalRevenue) * 100 : 0,
+    }))
 
     // Derive statement period from rows
     const periods = new Set(rows.map(r => r.statement_period).filter(Boolean))
@@ -366,12 +497,13 @@ export async function parseSymphonicFile(file: File): Promise<SymphonicParseResu
       statementPeriod,
       rowErrors:       errors,
       log,
+      currencyGroups,
     }
 
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log.push(`[ERROR] ${msg}`)
-    return { rows: [], totalRevenue: 0, totalQuantity: 0, currency: 'USD', statementPeriod: '', rowErrors: 0, log }
+    return { rows: [], totalRevenue: 0, totalQuantity: 0, currency: 'USD', statementPeriod: '', rowErrors: 0, log, currencyGroups: [] }
   }
 }
 

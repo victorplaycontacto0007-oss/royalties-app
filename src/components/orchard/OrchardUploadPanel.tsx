@@ -19,6 +19,10 @@ import { parseOrchardFile } from '../../royalty-engine/StreamTypeClassifier'
 import type { OrchardRecord } from '../../royalty-engine/StreamTypeClassifier'
 import { saveOrchardReport, uploadOrchardFile } from '../../lib/orchardReportService'
 import { useAuth } from '../../contexts/AuthContext'
+import { supabase } from '../../lib/supabase'
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const db = supabase as any
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -40,7 +44,6 @@ export default function OrchardUploadPanel({ onRecordsLoaded }: OrchardUploadPan
   const [lastFileName, setLastFileName]   = useState<string>('')
   const [recordCount, setRecordCount]     = useState<number>(0)
   const [hasImported, setHasImported]     = useState(false)
-  const [saveError, setSaveError]         = useState<string>('')
 
   // ── File handler ──────────────────────────────────────────────────────────
 
@@ -48,7 +51,6 @@ export default function OrchardUploadPanel({ onRecordsLoaded }: OrchardUploadPan
     setStatus('parsing')
     setImportLog([])
     setUnmappedColumns([])
-    setSaveError('')
 
     try {
       const { records, unmappedColumns: unmapped, importLog: log } = await parseOrchardFile(file)
@@ -66,18 +68,24 @@ export default function OrchardUploadPanel({ onRecordsLoaded }: OrchardUploadPan
         return
       }
 
-      // ── Persist to Supabase (non-blocking on save error) ──────────────
-      if (user && records.length > 0) {
+      // ── Persist to Supabase (required — not optional) ─────────────────
+      if (!user) throw new Error('Debes iniciar sesión para guardar reportes.')
+      if (records.length > 0) {
         setStatus('saving')
-        try {
-          const filePath = await uploadOrchardFile(user.id, file)
-          await saveOrchardReport(user.id, file.name, records, filePath)
-        } catch (saveErr) {
-          const msg = saveErr instanceof Error ? saveErr.message : String(saveErr)
-          // Non-fatal: records already in memory, just warn
-          setSaveError(`Guardado en nube falló: ${msg}. Los datos están disponibles en esta sesión.`)
-          console.warn('Orchard save error (non-fatal):', saveErr)
-        }
+        const filePath = await uploadOrchardFile(user.id, file)
+        const reportId = await saveOrchardReport(user.id, file.name, records, filePath)
+
+        // Activity log
+        await db.from('activity_logs').insert({
+          user_id: user.id,
+          action:  'report_uploaded',
+          details: {
+            file_name:  file.name,
+            records:    records.length,
+            report_id:  reportId,
+            provider:   'Orchard',
+          },
+        }).catch(console.error)
       }
 
       setStatus('success')
@@ -116,7 +124,6 @@ export default function OrchardUploadPanel({ onRecordsLoaded }: OrchardUploadPan
     setStatus('idle')
     setImportLog([])
     setUnmappedColumns([])
-    setSaveError('')
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -186,14 +193,6 @@ export default function OrchardUploadPanel({ onRecordsLoaded }: OrchardUploadPan
               </p>
             </div>
           </div>
-
-          {/* Save warning (non-fatal) */}
-          {saveError && (
-            <div className="flex items-start gap-2 px-4 py-3 bg-warning/5 border-b border-warning/20">
-              <AlertTriangle className="w-4 h-4 text-warning flex-shrink-0 mt-0.5" />
-              <p className="text-warning text-xs">{saveError}</p>
-            </div>
-          )}
 
           {/* Unmapped columns warning */}
           {unmappedColumns.length > 0 && (
