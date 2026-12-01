@@ -105,13 +105,13 @@ export const PROVIDER_STRATEGIES: Record<string, ProviderStrategyEntry> = {
   'Amuse':                { paymentColumn: 'net_revenue',               defaultCurrency: 'USD',
                             earningsCandidates: ['netrevenue'] },
   'The Orchard':          { paymentColumn: 'net_revenue',               defaultCurrency: 'USD',
-                            earningsCandidates: ['netrevenue', 'revenue', 'royalty', 'amount'] },
+                            earningsCandidates: ['netrevenue', 'revenue', 'royaltyus', 'royalty', 'amount'] },
   // Flow Independiente and Global Sound Stars are label-level reports delivered
-  // through The Orchard's infrastructure. Their payment column is "REVENUE".
+  // through The Orchard's infrastructure. Their payment column is "REVENUE" or "Royalty ($US)".
   'Flow Independiente':   { paymentColumn: 'revenue',                   defaultCurrency: 'USD',
-                            earningsCandidates: ['revenue', 'netrevenue', 'royalty'] },
+                            earningsCandidates: ['revenue', 'netrevenue', 'royaltyus', 'royalty'] },
   'Global Sound Stars':   { paymentColumn: 'revenue',                   defaultCurrency: 'USD',
-                            earningsCandidates: ['revenue', 'netrevenue', 'royalty'] },
+                            earningsCandidates: ['revenue', 'netrevenue', 'royaltyus', 'royalty'] },
   'Spotify Direct':       { paymentColumn: 'royalties',                 defaultCurrency: 'USD',
                             earningsCandidates: ['royalty', 'revenue'] },
   'Apple Music Reports':  { paymentColumn: 'royalty',                   defaultCurrency: 'USD',
@@ -201,7 +201,19 @@ export function resolveEarningsColumn(
     return { colIdx: idx, fieldUsed: strategy.paymentColumn }
   }
 
-  // Column not found — no fallback
+  // Column not found — try earningsCandidates as fallback
+  if (strategy.earningsCandidates && strategy.earningsCandidates.length > 0) {
+    for (const candidate of strategy.earningsCandidates) {
+      const normCandidate = normalizeHeader(candidate)
+      const candidateIdx  = normalizedHeaders.indexOf(normCandidate)
+      if (candidateIdx !== -1) {
+        logger.info(`Columna de pago (fallback earningsCandidate): ${normalizedHeaders[candidateIdx]} (proveedor: ${provider})`)
+        return { colIdx: candidateIdx, fieldUsed: candidate }
+      }
+    }
+  }
+
+  // No column found — no fallback
   if (provider === 'Dinastía') {
     logger.error(`Columna oficial de Dinastia "net_total_client_currency" no encontrada`)
   } else {
