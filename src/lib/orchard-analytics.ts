@@ -14,6 +14,16 @@
 
 import type { OrchardRecord, StreamCategory } from '../royalty-engine/StreamTypeClassifier'
 
+/**
+ * Extracts the primary (first-listed) artist from a multi-artist string.
+ * Handles: comma, pipe, "feat.", "ft.", "&", "x", "y"
+ */
+function primaryArtist(raw: string): string {
+  if (!raw) return ''
+  const p = raw.split(/\s*[,|]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+&\s+|\s+x\s+|\s+y\s+/i)[0].trim()
+  return p || raw.trim()
+}
+
 // ─── FilterState ──────────────────────────────────────────────────────────────
 
 /**
@@ -436,27 +446,21 @@ export interface ReconciliationResult {
  * Requirements: 9.1, 9.2, 9.3
  */
 export function computeArtistSummaries(records: OrchardRecord[]): ArtistSummary[] {
-  // Group by artist
   const groups = new Map<string, OrchardRecord[]>()
 
   for (const r of records) {
-    const key = r.artist
+    const key = primaryArtist(r.artist)
     let group = groups.get(key)
-    if (!group) {
-      group = []
-      groups.set(key, group)
-    }
+    if (!group) { group = []; groups.set(key, group) }
     group.push(r)
   }
 
   const summaries: ArtistSummary[] = []
-
   for (const [artist, group] of groups) {
     const breakdown = computeBreakdown(group)
     const platforms = computePlatformSummaries(group)
     summaries.push({ artist, breakdown, platforms })
   }
-
   return summaries
 }
 
@@ -469,21 +473,16 @@ export function computeArtistSummaries(records: OrchardRecord[]): ArtistSummary[
  * Requirements: 10.1, 10.2, 10.3, 10.4
  */
 export function computeTrackSummaries(records: OrchardRecord[]): TrackSummary[] {
-  // Group by composite key "track|||artist"
   const groups = new Map<string, OrchardRecord[]>()
 
   for (const r of records) {
-    const key = `${r.track}|||${r.artist}`
+    const key = `${r.track}|||${primaryArtist(r.artist)}`
     let group = groups.get(key)
-    if (!group) {
-      group = []
-      groups.set(key, group)
-    }
+    if (!group) { group = []; groups.set(key, group) }
     group.push(r)
   }
 
   const summaries: TrackSummary[] = []
-
   for (const [compositeKey, group] of groups) {
     const separatorIdx = compositeKey.indexOf('|||')
     const track  = compositeKey.slice(0, separatorIdx)
@@ -493,7 +492,6 @@ export function computeTrackSummaries(records: OrchardRecord[]): TrackSummary[] 
     const platforms = computePlatformSummaries(group)
     summaries.push({ track, artist, isrc, breakdown, platforms })
   }
-
   return summaries
 }
 
@@ -506,21 +504,16 @@ export function computeTrackSummaries(records: OrchardRecord[]): TrackSummary[] 
  * Requirements: 11.1, 11.2, 11.3, 11.4
  */
 export function computeReleaseSummaries(records: OrchardRecord[]): ReleaseSummary[] {
-  // Group by composite key "album|||artist"
   const groups = new Map<string, OrchardRecord[]>()
 
   for (const r of records) {
-    const key = `${r.album}|||${r.artist}`
+    const key = `${r.album}|||${primaryArtist(r.artist)}`
     let group = groups.get(key)
-    if (!group) {
-      group = []
-      groups.set(key, group)
-    }
+    if (!group) { group = []; groups.set(key, group) }
     group.push(r)
   }
 
   const summaries: ReleaseSummary[] = []
-
   for (const [compositeKey, group] of groups) {
     const separatorIdx = compositeKey.indexOf('|||')
     const release = compositeKey.slice(0, separatorIdx)
@@ -529,7 +522,6 @@ export function computeReleaseSummaries(records: OrchardRecord[]): ReleaseSummar
     const breakdown = computeBreakdown(group)
     summaries.push({ release, artist, upc, breakdown })
   }
-
   return summaries
 }
 
