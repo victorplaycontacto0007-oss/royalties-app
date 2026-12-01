@@ -55,6 +55,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'finalroyalty',
     // Global Sound Stars / label reports
     'collaboratorshare',
+    // The Orchard: "Royalty ($US)" normalizes to 'royaltyus'
+    'royaltyus', 'royaltydollar', 'royaltiesdollar',
     // Generic
     'settlementamount', 'totalearnings', 'amountusd', 'amount',
     'payment', 'income', 'payout',
@@ -98,6 +100,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'recordingartist', 'mainartist', 'primaryartist', 'labelartist',
     // Flow Independiente / Global Sound Stars: track-level artist
     'trackartist',
+    // The Orchard: "Release Artists" = album-level artist
+    'releaseartists', 'releaseartist',
   ],
   track: [
     'tracktitle', 'track_title', 'songtitle', 'song_title',
@@ -130,6 +134,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'contenttype',
     'store', 'platform', 'dsp', 'service',
     'distributor', 'provider', 'source', 'vendor',
+    // The Orchard: "Digital Service Provider"
+    'digitalserviceprovider',
   ],
   country: [
     'countryofsale', 'salesregion', 'salescountry',
@@ -147,6 +153,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     // YouTube Content ID
     'partnerstreams',
     'quantity', 'streams', 'plays',
+    // The Orchard: "Count" column
+    'count',
   ],
   sale_period: [
     'reportingdate', 'reportingmonth', 'reportmonth',
@@ -156,6 +164,8 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     // Listed before 'transactiondate' so it wins when both columns exist.
     'statementperiod',
     'settlementdate', 'paymentdate', 'transactiondate', 'reportdate',
+    // The Orchard: "Activity Period" is the actual sale period
+    'activityperiod',
     // Ditto: use start_date
     'startdate', 'start_date',
     'period', 'month', 'date',
@@ -169,6 +179,9 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'transaction type description',
     'play type',
     'stream category',
+    // The Orchard: "Sale or Void" indicates sale vs reversal
+    'sale or void',
+    'saleor void',
     // Normalized (no-space) variants
     'transactiontype',
     'usagetype',
@@ -177,6 +190,7 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'transactiontypedescription',
     'playtype',
     'streamcategory',
+    'salevoid',
   ],
 }
 

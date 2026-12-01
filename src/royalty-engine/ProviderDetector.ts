@@ -119,9 +119,11 @@ export function detectProvider(
   // platform-like column present.
   const TRANSACTION_TYPE_ALIASES = [
     'transactiontype', 'usagetype', 'streamtype', 'subscriptiontype',
+    'salevoid',          // The Orchard: "Sale or Void"
   ]
   const PLATFORM_LIKE_SIGNALS = [
     'platform', 'store', 'dsp', 'service', 'channel',
+    'digitalserviceprovider',  // The Orchard: "Digital Service Provider"
   ]
   const hasTransactionType = TRANSACTION_TYPE_ALIASES.some(a => headerStr.includes(a))
   const hasPlatform = PLATFORM_LIKE_SIGNALS.some(p => headerStr.includes(p))
