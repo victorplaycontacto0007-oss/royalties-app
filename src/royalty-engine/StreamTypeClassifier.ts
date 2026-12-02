@@ -99,6 +99,8 @@ const UNQUALIFIED_PATTERNS: string[] = [
   'non-qualified',
   'no qualifying stream',
   'unqualified',
+  // The Orchard: "Sale or Void" column — "Void" = reversal/cancellation
+  'void',
 ]
 
 /** Requirement 3.3 — checked BEFORE FREE_AD to prevent "free trial" → FREE_AD_SUPPORTED */
@@ -138,6 +140,8 @@ const FULL_PAY_PATTERNS: string[] = [
   'full pay',
   'paid',
   'subscription',
+  // The Orchard: "Sale or Void" column — "Sale" = normal sale
+  'sale',
 ]
 
 // ─── classify() ──────────────────────────────────────────────────────────────
