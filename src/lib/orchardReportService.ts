@@ -301,6 +301,8 @@ function dbRowToOrchardRecord(row: any): OrchardRecord {
     normalizedStreamType:   row.normalized_stream_type ?? 'UNKNOWN',
     rowIndex:               row.row_index     ?? 0,
     sourceFile:             row.source_file   ?? '',
+    // Keep the FK so OrchardReportPage can group records by report
+    orchard_report_id:      row.orchard_report_id ?? '',
   }
 }
 
