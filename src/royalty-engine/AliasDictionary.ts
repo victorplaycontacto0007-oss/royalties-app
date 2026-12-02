@@ -126,16 +126,16 @@ export const ALIAS_DICTIONARY: Record<CanonicalField, string[]> = {
     'isrc', 'trackisrc', 'recordingisrc',
   ],
   platform: [
+    // The Orchard: "Digital Service Provider" — must come before generic aliases
+    'digitalserviceprovider',
     'storename', 'store_name', 'dspname', 'platformname',
     'musicservice', 'streamingservice', 'retailer', 'outlet',
     // Ditto uses "channel"
     'channel',
-    // YouTube Content ID
-    'contenttype',
     'store', 'platform', 'dsp', 'service',
     'distributor', 'provider', 'source', 'vendor',
-    // The Orchard: "Digital Service Provider"
-    'digitalserviceprovider',
+    // YouTube Content ID: only file with no other platform column will reach this
+    'contenttype',
   ],
   country: [
     'countryofsale', 'salesregion', 'salescountry',
