@@ -1,5 +1,5 @@
 /**
- * OrchardReportPage.tsx — Con biblioteca de reportes guardados en IndexedDB.
+ * OrchardReportPage.tsx — Biblioteca de reportes sincronizada con Supabase.
  */
 
 import { useState, useMemo, useCallback, useEffect } from 'react'
@@ -28,6 +28,8 @@ import OrchardCountriesTab from '../components/orchard/OrchardCountriesTab'
 import OrchardCatalogTab from '../components/orchard/OrchardCatalogTab'
 import OrchardNoRoyaltyTab from '../components/orchard/OrchardNoRoyaltyTab'
 import OrchardReconciliationTab from '../components/orchard/OrchardReconciliationTab'
+import { loadOrchardReports, deleteOrchardReport } from '../lib/orchardReportService'
+import { useAuth } from '../contexts/AuthContext'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -48,86 +50,18 @@ const EMPTY_FILTERS: FilterState = {
 }
 
 interface SavedReport {
-  id:      string
-  name:    string
-  savedAt: string
-  records: number
-  periods: string[]
-  revenue: number
-  streams: number
-  data:    OrchardRecord[]
-}
-
-// ─── IndexedDB storage ────────────────────────────────────────────────────────
-
-const DB_NAME    = 'orchard_reports_db'
-const DB_VERSION = 1
-const STORE_NAME = 'reports'
-
-function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
-    req.onsuccess = () => resolve(req.result)
-    req.onerror   = () => reject(req.error)
-  })
-}
-
-async function saveReportToDB(report: SavedReport): Promise<void> {
-  try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).put(report)
-    await new Promise<void>((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error) })
-  } catch (e) { console.warn('[Orchard] IDB save failed', e) }
-}
-
-async function loadReportFromDB(id: string): Promise<OrchardRecord[]> {
-  try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readonly')
-    return new Promise((res, rej) => {
-      const req = tx.objectStore(STORE_NAME).get(id)
-      req.onsuccess = () => res((req.result as SavedReport)?.data ?? [])
-      req.onerror   = () => rej(req.error)
-    })
-  } catch { return [] }
-}
-
-async function deleteReportFromDB(id: string): Promise<void> {
-  try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).delete(id)
-  } catch { /* ignore */ }
-}
-
-async function loadAllFromDB(): Promise<SavedReport[]> {
-  try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readonly')
-    return new Promise((res, rej) => {
-      const req = tx.objectStore(STORE_NAME).getAll()
-      req.onsuccess = () => res((req.result ?? []) as SavedReport[])
-      req.onerror   = () => rej(req.error)
-    })
-  } catch { return [] }
+  id:       string
+  name:     string
+  savedAt:  string
+  records:  number
+  periods:  string[]
+  revenue:  number
+  streams:  number
+  filePath?: string
+  data:     OrchardRecord[]
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function buildReport(records: OrchardRecord[], name: string): SavedReport {
-  return {
-    id:      `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name,
-    savedAt: new Date().toISOString(),
-    records: records.length,
-    periods: [...new Set(records.map(r => r.sale_period))].sort(),
-    revenue: records.reduce((s, r) => s + r.net_total, 0),
-    streams: records.reduce((s, r) => s + r.quantity, 0),
-    data:    records,
-  }
-}
 
 function exportCSV(records: OrchardRecord[]) {
   const cols = ['period','platform','country','artist','track','album','isrc','streamType','streams','revenue','currency']
@@ -144,11 +78,12 @@ const fmtDt = (iso: string) => new Date(iso).toLocaleDateString('es-MX',{day:'2-
 
 // ─── Library view ─────────────────────────────────────────────────────────────
 
-function LibraryView({ saved, onLoad, onDelete, onNew }: {
+function LibraryView({ saved, onLoad, onDelete, onNew, loading }: {
   saved:    SavedReport[]
   onLoad:   (r: SavedReport) => void
   onDelete: (id: string) => void
   onNew:    () => void
+  loading:  boolean
 }) {
   const totalRevenue = saved.reduce((s, r) => s + r.revenue, 0)
   const totalStreams  = saved.reduce((s, r) => s + r.streams, 0)
@@ -181,19 +116,33 @@ function LibraryView({ saved, onLoad, onDelete, onNew }: {
       <div className="flex-1 px-6 py-6">
         {saved.length === 0 ? (
 
-          /* Empty state */
+          /* Loading / Empty state */
           <div className="flex flex-col items-center justify-center py-24 gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-surface-2 flex items-center justify-center">
-              <FolderOpen className="w-8 h-8 text-text-muted" />
-            </div>
-            <div className="text-center">
-              <p className="text-text-primary font-semibold">Sin reportes guardados</p>
-              <p className="text-text-muted text-sm mt-1">Sube un reporte de The Orchard para comenzar.</p>
-            </div>
-            <button onClick={onNew} className="btn-secondary gap-2 mt-2">
-              <Upload className="w-4 h-4" />
-              Subir reporte
-            </button>
+            {loading ? (
+              <>
+                <div className="w-16 h-16 rounded-2xl bg-surface-2 flex items-center justify-center">
+                  <BarChart2 className="w-8 h-8 text-text-muted animate-pulse" />
+                </div>
+                <div className="text-center">
+                  <p className="text-text-primary font-semibold">Cargando reportes...</p>
+                  <p className="text-text-muted text-sm mt-1">Sincronizando con tu cuenta.</p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="w-16 h-16 rounded-2xl bg-surface-2 flex items-center justify-center">
+                  <FolderOpen className="w-8 h-8 text-text-muted" />
+                </div>
+                <div className="text-center">
+                  <p className="text-text-primary font-semibold">Sin reportes guardados</p>
+                  <p className="text-text-muted text-sm mt-1">Sube un reporte de The Orchard para comenzar.</p>
+                </div>
+                <button onClick={onNew} className="btn-secondary gap-2 mt-2">
+                  <Upload className="w-4 h-4" />
+                  Subir reporte
+                </button>
+              </>
+            )}
           </div>
 
         ) : (
@@ -331,6 +280,7 @@ function UploadModal({ onLoaded, onClose }: {
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function OrchardReportPage() {
+  const { user } = useAuth()
   const [saved,        setSaved]        = useState<SavedReport[]>([])
   const [activeReport, setActiveReport] = useState<SavedReport | null>(null)
   const [records,      setRecords]      = useState<OrchardRecord[]>([])
@@ -339,55 +289,92 @@ export default function OrchardReportPage() {
   const [drillDown,    setDrillDown]    = useState<{ records: OrchardRecord[]; label: string } | null>(null)
   const [showUpload,   setShowUpload]   = useState(false)
   const [showAddMore,  setShowAddMore]  = useState(false)
+  const [loading,      setLoading]      = useState(true)
 
-  // Load all reports from IndexedDB on mount
+  // ── Load all reports from Supabase on mount ───────────────────────────────
   useEffect(() => {
-    loadAllFromDB().then(all => {
-      setSaved([...all].sort((a, b) => b.savedAt.localeCompare(a.savedAt)))
-    })
-  }, [])
+    if (!user) return
+    setLoading(true)
+    loadOrchardReports(user.id)
+      .then(({ reports, records: allRecords }) => {
+        // Build SavedReport list from Supabase data
+        const saved: SavedReport[] = reports.map(rep => {
+          const repRecords = allRecords.filter(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            r => (r as any).orchard_report_id === rep.id
+          )
+          return {
+            id:       rep.id,
+            name:     rep.file_name,
+            savedAt:  rep.created_at,
+            records:  rep.record_count,
+            periods:  [...new Set(repRecords.map(r => r.sale_period))].filter(Boolean).sort(),
+            revenue:  repRecords.reduce((s, r) => s + r.net_total, 0),
+            streams:  repRecords.reduce((s, r) => s + r.quantity, 0),
+            filePath: rep.file_path,
+            data:     repRecords,
+          }
+        })
+        setSaved(saved)
+      })
+      .catch(console.error)
+      .finally(() => setLoading(false))
+  }, [user])
 
-  const handleLoad = useCallback(async (report: SavedReport) => {
-    const data = report.data.length > 0 ? report.data : await loadReportFromDB(report.id)
-    setActiveReport({ ...report, data })
-    setRecords(data)
+  const handleLoad = useCallback((report: SavedReport) => {
+    setActiveReport(report)
+    setRecords(report.data)
     setFilters(EMPTY_FILTERS)
     setActiveTab('dashboard')
   }, [])
 
   const handleDelete = useCallback(async (id: string) => {
-    await deleteReportFromDB(id)
+    const report = saved.find(r => r.id === id)
+    await deleteOrchardReport(id, report?.filePath)
     setSaved(prev => prev.filter(r => r.id !== id))
-  }, [])
-
-  const handleNewRecords = useCallback(async (newRecords: OrchardRecord[], fileName?: string) => {
-    const name = fileName ?? 'Reporte'
-    if (activeReport) {
-      const merged: OrchardRecord[] = [...records, ...newRecords]
-      const updated: SavedReport = {
-        ...activeReport,
-        records: merged.length,
-        periods: [...new Set(merged.map(r => r.sale_period))].sort(),
-        revenue: merged.reduce((s, r) => s + r.net_total, 0),
-        streams: merged.reduce((s, r) => s + r.quantity, 0),
-        data:    merged,
-      }
-      await saveReportToDB(updated)
-      setSaved(prev => prev.map(r => r.id === activeReport.id ? updated : r))
-      setActiveReport(updated)
-      setRecords(merged)
-    } else {
-      const report = buildReport(newRecords, name)
-      await saveReportToDB(report)
-      setSaved(prev => [report, ...prev])
-      setActiveReport(report)
-      setRecords(report.data)
-      setFilters(EMPTY_FILTERS)
-      setActiveTab('dashboard')
+    if (activeReport?.id === id) {
+      setActiveReport(null)
+      setRecords([])
     }
+  }, [saved, activeReport])
+
+  const handleNewRecords = useCallback((newRecords: OrchardRecord[], fileName?: string) => {
+    // After upload, reload all reports from Supabase to stay in sync
+    if (!user) return
+    loadOrchardReports(user.id)
+      .then(({ reports, records: allRecords }) => {
+        const updated: SavedReport[] = reports.map(rep => {
+          const repRecords = allRecords.filter(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            r => (r as any).orchard_report_id === rep.id
+          )
+          return {
+            id:       rep.id,
+            name:     rep.file_name,
+            savedAt:  rep.created_at,
+            records:  rep.record_count,
+            periods:  [...new Set(repRecords.map(r => r.sale_period))].filter(Boolean).sort(),
+            revenue:  repRecords.reduce((s, r) => s + r.net_total, 0),
+            streams:  repRecords.reduce((s, r) => s + r.quantity, 0),
+            filePath: rep.file_path,
+            data:     repRecords,
+          }
+        })
+        setSaved(updated)
+        // Auto-open the newly uploaded report
+        const newReport = updated.find(r => r.name === (fileName ?? ''))
+          ?? updated[0]
+        if (newReport) {
+          setActiveReport(newReport)
+          setRecords(newReport.data)
+          setFilters(EMPTY_FILTERS)
+          setActiveTab('dashboard')
+        }
+      })
+      .catch(console.error)
     setShowUpload(false)
     setShowAddMore(false)
-  }, [activeReport, records])
+  }, [user])
 
   const handleBackToLibrary = useCallback(() => {
     setActiveReport(null)
@@ -419,6 +406,7 @@ export default function OrchardReportPage() {
           onLoad={handleLoad}
           onDelete={handleDelete}
           onNew={() => setShowUpload(true)}
+          loading={loading}
         />
         <AnimatePresence>
           {showUpload && (
