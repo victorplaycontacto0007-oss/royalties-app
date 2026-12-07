@@ -14,7 +14,7 @@ const navItems = [
   { to: '/reports',   icon: FileText,        label: 'Mis Reportes'     },
   { to: '/contracts', icon: FileSignature,   label: 'Contratos'        },
   { to: '/affiliate', icon: GitMerge,        label: 'Referidos'        },
-  { to: '/orchard',   icon: BarChart2,       label: 'Orchard Analyzer' },
+  { to: '/orchard',   icon: BarChart2,       label: 'Orchard & Symphonic' },
 ]
 
 export default function Layout() {
