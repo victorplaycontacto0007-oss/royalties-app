@@ -88,6 +88,8 @@ function LibraryView({ saved, onLoad, onDelete, onNew, loading, loadingReport }:
 }) {
   const totalRevenue = saved.reduce((s, r) => s + r.revenue, 0)
   const totalStreams  = saved.reduce((s, r) => s + r.streams, 0)
+  // True while any report still has no cached data
+  const enriching = saved.length > 0 && saved.some(r => r.data.length === 0)
 
   return (
     <div className="min-h-full flex flex-col bg-white">
@@ -166,9 +168,13 @@ function LibraryView({ saved, onLoad, onDelete, onNew, loading, loadingReport }:
               <div className="card flex items-center justify-between gap-4">
                 <div>
                   <p className="text-text-muted text-sm mb-1">Ingresos totales</p>
-                  <p className="text-primary font-bold text-2xl">
-                    {totalRevenue.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2})}
-                  </p>
+                  {enriching ? (
+                    <div className="h-8 w-32 bg-surface-2 rounded animate-pulse" />
+                  ) : (
+                    <p className="text-primary font-bold text-2xl">
+                      {totalRevenue.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2})}
+                    </p>
+                  )}
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0">
                   <DollarSign className="w-5 h-5 text-primary" />
@@ -177,9 +183,13 @@ function LibraryView({ saved, onLoad, onDelete, onNew, loading, loadingReport }:
               <div className="card flex items-center justify-between gap-4">
                 <div>
                   <p className="text-text-muted text-sm mb-1">Total streams</p>
-                  <p className="text-success font-bold text-2xl">
-                    {totalStreams.toLocaleString('en-US')}
-                  </p>
+                  {enriching ? (
+                    <div className="h-8 w-24 bg-surface-2 rounded animate-pulse" />
+                  ) : (
+                    <p className="text-success font-bold text-2xl">
+                      {totalStreams.toLocaleString('en-US')}
+                    </p>
+                  )}
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-success/10 flex items-center justify-center flex-shrink-0">
                   <TrendingUp className="w-5 h-5 text-success" />
@@ -226,11 +236,17 @@ function LibraryView({ saved, onLoad, onDelete, onNew, loading, loadingReport }:
                   <div className="hidden sm:flex items-center gap-6 pr-4 text-right flex-shrink-0">
                     <div>
                       <p className="text-text-muted text-[11px]">Ingresos</p>
-                      <p className="text-text-primary font-semibold text-sm">{fmtR(report.revenue)}</p>
+                      {report.data.length === 0
+                        ? <div className="h-4 w-16 bg-surface-2 rounded animate-pulse mt-1" />
+                        : <p className="text-text-primary font-semibold text-sm">{fmtR(report.revenue)}</p>
+                      }
                     </div>
                     <div>
                       <p className="text-text-muted text-[11px]">Streams</p>
-                      <p className="text-text-primary font-semibold text-sm">{report.streams.toLocaleString()}</p>
+                      {report.data.length === 0
+                        ? <div className="h-4 w-12 bg-surface-2 rounded animate-pulse mt-1" />
+                        : <p className="text-text-primary font-semibold text-sm">{report.streams.toLocaleString()}</p>
+                      }
                     </div>
                   </div>
                   <div className="flex items-center gap-1 pr-4 flex-shrink-0">
@@ -304,25 +320,46 @@ export default function OrchardReportPage() {
   const [loading,      setLoading]      = useState(true)
   const [loadingReport, setLoadingReport] = useState(false)
 
-  // ── Load report headers from Supabase on mount (no records yet) ───────────
+  // ── Load report headers, then enrich with records in background ──────────
   useEffect(() => {
     if (!user) return
     setLoading(true)
+
     loadOrchardReports(user.id)
       .then(({ reports }) => {
-        // Build SavedReport list from headers only — records loaded on demand
-        const saved: SavedReport[] = reports.map(rep => ({
+        if (!reports.length) return
+
+        // 1. Show headers immediately — revenue/streams start at 0
+        const stubs: SavedReport[] = reports.map(rep => ({
           id:       rep.id,
           name:     rep.file_name,
           savedAt:  rep.created_at,
           records:  rep.record_count,
-          periods:  [],   // populated when report is opened
-          revenue:  0,    // populated when report is opened
-          streams:  0,    // populated when report is opened
+          periods:  [],
+          revenue:  0,
+          streams:  0,
           filePath: rep.file_path,
           data:     [],
         }))
-        setSaved(saved)
+        setSaved(stubs)
+
+        // 2. Fetch records for all reports in parallel (background, no spinner)
+        //    Each resolves independently and updates the card as it arrives.
+        reports.forEach(rep => {
+          loadOrchardRecordsForReport(rep.id)
+            .then(repRecords => {
+              setSaved(prev => prev.map(s =>
+                s.id !== rep.id ? s : {
+                  ...s,
+                  periods: [...new Set(repRecords.map(r => r.sale_period))].filter(Boolean).sort(),
+                  revenue: repRecords.reduce((acc, r) => acc + r.net_total, 0),
+                  streams: repRecords.reduce((acc, r) => acc + r.quantity, 0),
+                  data:    repRecords,
+                }
+              ))
+            })
+            .catch(console.error)
+        })
       })
       .catch(console.error)
       .finally(() => setLoading(false))
@@ -372,12 +409,12 @@ export default function OrchardReportPage() {
   }, [saved, activeReport])
 
   const handleNewRecords = useCallback((newRecords: OrchardRecord[], fileName?: string) => {
-    // After upload, reload report headers from Supabase (fast — no records)
+    // After upload, reload headers then enrich in background
     if (!user) return
     loadOrchardReports(user.id)
       .then(({ reports }) => {
         const updated: SavedReport[] = reports.map(rep => {
-          // Preserve cached data for previously-opened reports
+          // Preserve fully-cached reports already in memory
           const existing = saved.find(s => s.id === rep.id)
           return existing?.data.length
             ? existing
@@ -394,7 +431,27 @@ export default function OrchardReportPage() {
               }
         })
         setSaved(updated)
-        // Auto-open the newly uploaded report (loads its records on demand)
+
+        // Enrich reports that don't have cached data yet
+        reports.forEach(rep => {
+          const existing = saved.find(s => s.id === rep.id)
+          if (existing?.data.length) return
+          loadOrchardRecordsForReport(rep.id)
+            .then(repRecords => {
+              setSaved(prev => prev.map(s =>
+                s.id !== rep.id ? s : {
+                  ...s,
+                  periods: [...new Set(repRecords.map(r => r.sale_period))].filter(Boolean).sort(),
+                  revenue: repRecords.reduce((acc, r) => acc + r.net_total, 0),
+                  streams: repRecords.reduce((acc, r) => acc + r.quantity, 0),
+                  data:    repRecords,
+                }
+              ))
+            })
+            .catch(console.error)
+        })
+
+        // Auto-open the newly uploaded report
         const newReport = updated.find(r => r.name === (fileName ?? '')) ?? updated[0]
         if (newReport) handleLoad(newReport)
       })
