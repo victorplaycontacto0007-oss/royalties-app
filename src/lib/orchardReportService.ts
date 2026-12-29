@@ -201,12 +201,10 @@ export async function saveOrchardReport(
 // ─── loadOrchardReports() ─────────────────────────────────────────────────────
 
 /**
- * Loads all orchard report headers + their records for a given user.
- * Records are returned as OrchardRecord[] so OrchardReportPage can use them
- * directly without transformation.
+ * Loads only the report headers for a given user (fast — no records).
+ * Call loadOrchardRecordsForReport() separately when the user opens a report.
  */
 export async function loadOrchardReports(userId: string): Promise<LoadOrchardResult> {
-  // 1. Fetch report headers
   const { data: reports, error: repErr } = await db
     .from('orchard_reports')
     .select('*')
@@ -216,41 +214,59 @@ export async function loadOrchardReports(userId: string): Promise<LoadOrchardRes
   if (repErr) throw new Error(`Error cargando reportes Orchard: ${repErr.message}`)
   if (!reports || reports.length === 0) return { reports: [], records: [] }
 
-  // 2. Fetch all orchard_records for these reports
-  const reportIds = (reports as SavedOrchardReport[]).map(r => r.id)
-  const allRecords: OrchardRecord[] = []
+  return { reports: reports as SavedOrchardReport[], records: [] }
+}
 
-  // Load in pages of 1000 (Supabase default limit is 1000 per request)
-  const PAGE_SIZE = 1000
-  let offset = 0
-  let fetched = true
+// ─── loadOrchardRecordsForReport() ───────────────────────────────────────────
 
-  while (fetched) {
-    const { data: rows, error: rowsErr } = await db
-      .from('orchard_records')
-      .select('*')
-      .in('orchard_report_id', reportIds)
-      .range(offset, offset + PAGE_SIZE - 1)
+/**
+ * Loads all records for a single report using parallel page fetches.
+ * Much faster than the old serial loop across all reports.
+ */
+export async function loadOrchardRecordsForReport(reportId: string): Promise<OrchardRecord[]> {
+  const PAGE_SIZE      = 1000
+  const MAX_PARALLEL   = 5
 
-    if (rowsErr) throw new Error(`Error cargando registros Orchard: ${rowsErr.message}`)
+  // First page — also tells us the total so we can fetch the rest in parallel
+  const { data: firstPage, error: firstErr, count } = await db
+    .from('orchard_records')
+    .select('*', { count: 'exact' })
+    .eq('orchard_report_id', reportId)
+    .range(0, PAGE_SIZE - 1)
 
-    if (!rows || rows.length === 0) {
-      fetched = false
-      break
-    }
+  if (firstErr) throw new Error(`Error cargando registros Orchard: ${firstErr.message}`)
+  if (!firstPage || firstPage.length === 0) return []
 
-    for (const row of rows) {
-      allRecords.push(dbRowToOrchardRecord(row))
-    }
+  const total      = count ?? firstPage.length
+  const allRecords = firstPage.map(dbRowToOrchardRecord)
 
-    if (rows.length < PAGE_SIZE) {
-      fetched = false
-    } else {
-      offset += PAGE_SIZE
+  if (firstPage.length >= total) return allRecords
+
+  // Build remaining page ranges
+  const offsets: number[] = []
+  for (let off = PAGE_SIZE; off < total; off += PAGE_SIZE) {
+    offsets.push(off)
+  }
+
+  // Fetch remaining pages with limited concurrency
+  for (let i = 0; i < offsets.length; i += MAX_PARALLEL) {
+    const chunk = offsets.slice(i, i + MAX_PARALLEL)
+    const results = await Promise.all(
+      chunk.map(off =>
+        db
+          .from('orchard_records')
+          .select('*')
+          .eq('orchard_report_id', reportId)
+          .range(off, off + PAGE_SIZE - 1)
+      )
+    )
+    for (const { data: rows, error: rowsErr } of results) {
+      if (rowsErr) throw new Error(`Error cargando registros Orchard: ${rowsErr.message}`)
+      if (rows) rows.forEach((r: unknown) => allRecords.push(dbRowToOrchardRecord(r)))
     }
   }
 
-  return { reports: reports as SavedOrchardReport[], records: allRecords }
+  return allRecords
 }
 
 // ─── deleteOrchardReport() ────────────────────────────────────────────────────
